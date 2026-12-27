@@ -2,6 +2,7 @@
 """Check Barii's static product page and canonical color pairings."""
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 import re
 
 DOCS = Path(__file__).resolve().parents[1]
@@ -31,7 +32,7 @@ for ref in page.refs:
     elif ref.startswith(("https://", "http://")):
         continue
     else:
-        assert (DOCS / ref).exists(), f"missing local asset: {ref}"
+        assert (DOCS / urlsplit(ref).path).exists(), f"missing local asset: {ref}"
 assert len(page.videos) == 2
 assert all("controls" in v and "autoplay" not in v for v in page.videos)
 
