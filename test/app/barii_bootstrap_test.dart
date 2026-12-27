@@ -9,6 +9,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  final comparator = goldenFileComparator;
+  if (Platform.isLinux && comparator is LocalFileComparator) {
+    setUpAll(() {
+      goldenFileComparator = _LinuxBootstrapComparator(
+        comparator.basedir.resolve('barii_bootstrap_test.dart'),
+      );
+    });
+    tearDownAll(() => goldenFileComparator = comparator);
+  }
+
   testWidgets('renders startup loading before initialization completes', (
     tester,
   ) async {
@@ -133,5 +143,30 @@ Future<void> _pumpUntil(WidgetTester tester, Finder target) async {
   for (var attempt = 0; attempt < 40; attempt++) {
     await tester.pump(const Duration(milliseconds: 50));
     if (target.evaluate().isNotEmpty) return;
+  }
+}
+
+class _LinuxBootstrapComparator extends LocalFileComparator {
+  _LinuxBootstrapComparator(super.testFile);
+
+  @override
+  Future<bool> compare(Uint8List imageBytes, Uri golden) async {
+    // Keep the Windows baselines and allow the measured Linux rasterization drift.
+    final tolerance = switch (golden.pathSegments.last) {
+      'bootstrap_loading.png' => .0006,
+      'bootstrap_success.png' => .0008,
+      'bootstrap_failure.png' => .0031,
+      _ => 0.0,
+    };
+    final result = await GoldenFileComparator.compareLists(
+      imageBytes,
+      await getGoldenBytes(golden),
+    );
+    try {
+      if (result.passed || result.diffPercent <= tolerance) return true;
+      throw FlutterError(await generateFailureOutput(result, golden, basedir));
+    } finally {
+      result.dispose();
+    }
   }
 }
