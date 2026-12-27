@@ -73,6 +73,29 @@ class SqliteDictionaryRepository implements DictionaryRepository {
   final AppDatabase database;
   final _cache = <String, DictionaryEntry?>{};
 
+  Future<bool> hasAvailableSources() async {
+    final sources = (await database.allDictionarySources())
+        .where((source) => source.enabled)
+        .toList();
+    if (sources.isEmpty) return false;
+    return Isolate.run(() {
+      for (final source in sources) {
+        Database? pack;
+        try {
+          if (!File(source.filePath).existsSync()) continue;
+          pack = sqlite3.open(source.filePath, mode: OpenMode.readOnly);
+          pack.select('SELECT 1 FROM entries LIMIT 1');
+          return true;
+        } on SqliteException {
+          // A damaged pack may have another readable source below it.
+        } finally {
+          pack?.close();
+        }
+      }
+      return false;
+    });
+  }
+
   @override
   Future<DictionaryEntry?> lookupEntry(
     String word, {
@@ -83,6 +106,7 @@ class SqliteDictionaryRepository implements DictionaryRepository {
     final sources = (await database.allDictionarySources())
         .where((s) => s.enabled)
         .toList();
+    if (sources.isEmpty) return null;
     final key =
         '${sources.map((s) => s.id).join('|')}:$word:$contextOffset:$context';
     if (_cache.containsKey(key)) {

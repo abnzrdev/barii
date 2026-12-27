@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../app/barii_theme.dart';
+
 enum ReaderFont {
   serif('Book serif', [
     'Georgia',
@@ -47,40 +49,19 @@ enum ReaderBackground {
 
   ThemeData apply(ThemeData base) {
     if (this == theme) return base;
-    final (canvas, ink, brightness) = switch (this) {
-      paper => (
-        const Color(0xfff4f1ea),
-        const Color(0xff2d3321),
-        Brightness.light,
-      ),
-      sepia => (
-        const Color(0xffeee2c8),
-        const Color(0xff433422),
-        Brightness.light,
-      ),
-      night => (
-        const Color(0xff181c20),
-        const Color(0xffe7e4dc),
-        Brightness.dark,
-      ),
-      theme => throw StateError('App theme was already handled'),
-    };
-    final scheme = ColorScheme.fromSeed(
-      seedColor: base.colorScheme.primary,
-      brightness: brightness,
-      surface: canvas,
-      onSurface: ink,
-    );
-    return base.copyWith(
-      brightness: brightness,
-      colorScheme: scheme,
+    if (this == paper) return BariiTheme.light();
+    if (this == night) return BariiTheme.dark();
+    final light = BariiTheme.light();
+    const canvas = BariiTheme.sepiaPaper;
+    const ink = BariiTheme.sepiaInk;
+    return light.copyWith(
+      colorScheme: light.colorScheme.copyWith(onSurface: ink),
       scaffoldBackgroundColor: canvas,
-      textTheme: base.textTheme.apply(bodyColor: ink, displayColor: ink),
-      iconTheme: base.iconTheme.copyWith(color: ink),
-      appBarTheme: base.appBarTheme.copyWith(
+      textTheme: light.textTheme.apply(bodyColor: ink, displayColor: ink),
+      appBarTheme: light.appBarTheme.copyWith(
         backgroundColor: canvas,
         foregroundColor: ink,
-        titleTextStyle: base.appBarTheme.titleTextStyle?.copyWith(color: ink),
+        titleTextStyle: light.appBarTheme.titleTextStyle?.copyWith(color: ink),
       ),
     );
   }

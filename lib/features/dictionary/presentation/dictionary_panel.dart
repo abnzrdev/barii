@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../../../core/database/app_database.dart';
 import '../data/bundled_dictionary.dart';
+import '../data/lookup_vocabulary.dart';
 import '../domain/dictionary_repository.dart';
 import '../domain/reader_word_selection.dart';
-import '../domain/word_normalizer.dart';
 
 class DictionaryPanel extends StatefulWidget {
   const DictionaryPanel({
@@ -91,31 +91,15 @@ class _DictionaryPanelState extends State<DictionaryPanel> {
     if (entry == null) return;
     final fromReading = _controller.text == widget.word;
     final selection = fromReading ? widget.selection : null;
-    final chosen = sense ?? (entry.senses.isEmpty ? null : entry.senses.first);
-    final selected = selection?.word ?? _controller.text;
-    await widget.database.saveVocabulary(
-      id: '${widget.book.id}:${chosen?.id ?? normalizeWord(entry.word)}',
-      word: selected,
-      normalizedWord: normalizeWord(entry.word),
-      definition: chosen?.definition ?? entry.definition,
-      sourceSentence:
-          selection?.context ??
-          (fromReading
-              ? sourceSentenceFor(widget.bite.content, widget.word)
-              : ''),
-      bookId: widget.book.id,
-      biteId: fromReading ? selection?.biteId ?? widget.bite.id : null,
-      dictionarySourceId: entry.sourceId,
-      dictionarySourceName: chosen?.sourceName ?? entry.sourceName,
-      partOfSpeech: chosen?.partOfSpeech ?? entry.partOfSpeech,
-      pronunciation: entry.pronunciation,
-      dictionaryEntryId: chosen?.entryId ?? entry.entryId,
-      dictionarySenseId: chosen?.id,
-      sourceOffset: selection?.startOffset,
-      endOffset: selection?.endOffset,
-      canonicalLocator: selection?.canonicalLocator,
-      selectedText: selected,
-      now: DateTime.now().toUtc(),
+    await saveLookupVocabulary(
+      database: widget.database,
+      book: widget.book,
+      bite: widget.bite,
+      entry: entry,
+      word: _controller.text,
+      fromReading: fromReading,
+      selection: selection,
+      sense: sense,
     );
     await widget.onSaved?.call();
     if (mounted) setState(() => _saved = true);

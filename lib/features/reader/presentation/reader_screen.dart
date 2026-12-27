@@ -19,7 +19,6 @@ import '../../dictionary/domain/dictionary_repository.dart';
 import '../../dictionary/presentation/dictionary_panel.dart';
 import '../../dictionary/presentation/quick_definition.dart';
 import '../../dictionary/domain/reader_word_selection.dart';
-import '../../dictionary/domain/word_normalizer.dart';
 import '../../library/domain/canonical_publication.dart';
 import '../domain/highlight_anchor.dart';
 import 'bite_paginator.dart';
@@ -65,6 +64,9 @@ class _ReaderScreenState extends State<ReaderScreen>
   final _focusNode = FocusNode();
   PageController? _pageController;
   Timer? _focusTimer;
+  Timer? _singleTapTimer;
+  int? _wordTapPointer;
+  ReaderWordSelection? _contextSelection;
   Timer? _repaginationTimer;
   Future<void> _databaseWrites = Future.value();
   final _paginationCache = BitePaginationCache();
@@ -191,7 +193,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   void _escape() {
-    if (_dictionaryOpen) {
+    if (_dictionaryOpen || _contextSelection != null) {
       Navigator.of(context).pop();
     } else if (_quickOverlay != null) {
       _dismissQuick();
@@ -466,7 +468,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   Future<void> _previewWord(ReaderWordSelection selection, Rect bounds) async {
-    if (_dictionaryOpen) return;
+    if (_dictionaryOpen || _contextSelection != null) return;
     _quickDismissTimer?.cancel();
     if (_previewSelection?.word == selection.word &&
         _previewSelection?.contextOffset == selection.contextOffset &&
@@ -523,10 +525,55 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
   }
 
-  Future<void> _showDictionary({ReaderWordSelection? selection}) async {
+  Future<void> _openContextDictionary(
+    ReaderWordSelection selection,
+    Rect bounds,
+  ) async {
+    final bite = _currentPage?.bite;
+    if (_dictionaryOpen ||
+        _contextSelection != null ||
+        bite?.id != selection.biteId) {
+      return;
+    }
+    _singleTapTimer?.cancel();
+    _dismissQuick();
+    _focusTimer?.cancel();
+    _lookupSelection = selection;
+    _recentWord = selection.word;
+    setState(() => _contextSelection = selection);
+    try {
+      final expand = await showContextDefinition(
+        context: context,
+        theme: _readingBackground.apply(Theme.of(context)),
+        selection: selection,
+        bounds: bounds,
+        database: widget.database,
+        book: widget.book,
+        bite: bite!,
+        repository: widget.dictionaryRepository,
+        onSaved: _feedback,
+      );
+      if (expand != null && mounted) {
+        setState(() => _contextSelection = null);
+        await _showDictionary(selection: selection, entry: expand.entry);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _contextSelection = null);
+        _focusNode.requestFocus();
+        _resetFocusTimer(show: false);
+      }
+    }
+  }
+
+  Future<void> _showDictionary({
+    ReaderWordSelection? selection,
+    DictionaryEntry? entry,
+  }) async {
     if (_dictionaryOpen || _bites.isEmpty) return;
     final selected = selection ?? _lookupSelection;
-    final initialEntry = selected == _previewSelection ? _previewEntry : null;
+    final initialEntry =
+        entry ?? (selected == _previewSelection ? _previewEntry : null);
     final bite =
         _bites
             .where((b) => b.id == (selected?.biteId ?? _anchorBiteId))
@@ -1296,6 +1343,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   @override
   void dispose() {
     _flashTimer?.cancel();
+    _singleTapTimer?.cancel();
     _dismissQuick();
     if (!_firstReadableReported) {
       _openTask.finish(arguments: {'cancelled': true});
@@ -1320,6 +1368,7 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   @override
   Widget build(BuildContext context) {
+    final compactToolbar = MediaQuery.sizeOf(context).width < 400;
     final readingTheme = _readingBackground.apply(Theme.of(context));
     final bite = _currentPage?.bite;
     Widget? panelFor(_OpenPanel? selection) => bite == null
@@ -1376,6 +1425,12 @@ class _ReaderScreenState extends State<ReaderScreen>
             autofocus: true,
             child: Scaffold(
               appBar: AppBar(
+                toolbarHeight: 52,
+                titleSpacing: 8,
+                titleTextStyle: readingTheme.textTheme.titleLarge?.copyWith(
+                  color: readingTheme.colorScheme.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
                 leading: AnimatedOpacity(
                   opacity: _chromeVisible ? 1 : 0,
                   alwaysIncludeSemantics: true,
@@ -1394,7 +1449,11 @@ class _ReaderScreenState extends State<ReaderScreen>
                   duration: MediaQuery.disableAnimationsOf(context)
                       ? Duration.zero
                       : const Duration(milliseconds: 180),
-                  child: Text(widget.book.title),
+                  child: Text(
+                    widget.book.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
                 actions: [
                   AnimatedOpacity(
@@ -1434,29 +1493,61 @@ class _ReaderScreenState extends State<ReaderScreen>
                                     : Icons.chrome_reader_mode_outlined,
                               ),
                             ),
-                          IconButton(
-                            tooltip: 'Contents',
-                            onPressed: () =>
-                                _openReaderPanel(ReaderPanelTab.contents),
-                            icon: const Icon(Icons.list_alt),
-                          ),
-                          IconButton(
-                            tooltip: 'Search book',
-                            onPressed: () =>
-                                _openReaderPanel(ReaderPanelTab.search),
-                            icon: const Icon(Icons.search),
-                          ),
-                          IconButton(
-                            tooltip: _bookmarked
-                                ? 'Remove bookmark'
-                                : 'Add bookmark',
-                            onPressed: bite == null ? null : _toggleBookmark,
-                            icon: Icon(
-                              _bookmarked
-                                  ? Icons.bookmark
-                                  : Icons.bookmark_border,
+                          if (compactToolbar)
+                            PopupMenuButton<ReaderPanelTab>(
+                              tooltip: 'More reader actions',
+                              onSelected: (action) {
+                                if (action == ReaderPanelTab.bookmarks) {
+                                  _toggleBookmark();
+                                } else {
+                                  _openReaderPanel(action);
+                                }
+                              },
+                              itemBuilder: (context) => [
+                                const PopupMenuItem(
+                                  value: ReaderPanelTab.contents,
+                                  child: Text('Contents'),
+                                ),
+                                const PopupMenuItem(
+                                  value: ReaderPanelTab.search,
+                                  child: Text('Search book'),
+                                ),
+                                PopupMenuItem(
+                                  value: ReaderPanelTab.bookmarks,
+                                  enabled: bite != null,
+                                  child: Text(
+                                    _bookmarked
+                                        ? 'Remove bookmark'
+                                        : 'Add bookmark',
+                                  ),
+                                ),
+                              ],
+                            )
+                          else ...[
+                            IconButton(
+                              tooltip: 'Contents',
+                              onPressed: () =>
+                                  _openReaderPanel(ReaderPanelTab.contents),
+                              icon: const Icon(Icons.list_alt),
                             ),
-                          ),
+                            IconButton(
+                              tooltip: 'Search book',
+                              onPressed: () =>
+                                  _openReaderPanel(ReaderPanelTab.search),
+                              icon: const Icon(Icons.search),
+                            ),
+                            IconButton(
+                              tooltip: _bookmarked
+                                  ? 'Remove bookmark'
+                                  : 'Add bookmark',
+                              onPressed: bite == null ? null : _toggleBookmark,
+                              icon: Icon(
+                                _bookmarked
+                                    ? Icons.bookmark
+                                    : Icons.bookmark_border,
+                              ),
+                            ),
+                          ],
                           IconButton(
                             tooltip: 'Reader settings',
                             onPressed: _showSettings,
@@ -1536,6 +1627,8 @@ class _ReaderScreenState extends State<ReaderScreen>
                                   return Listener(
                                     behavior: HitTestBehavior.opaque,
                                     onPointerDown: (event) {
+                                      _singleTapTimer?.cancel();
+                                      _wordTapPointer = null;
                                       final insets =
                                           MediaQuery.systemGestureInsetsOf(
                                             context,
@@ -1552,6 +1645,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                                         double.infinity,
                                       );
                                       _ignoreHorizontalDrag =
+                                          event.buttons != kPrimaryButton ||
                                           _selectionActive ||
                                           _lookupGestureActive ||
                                           event.position.dx <= leftEdge ||
@@ -1579,13 +1673,32 @@ class _ReaderScreenState extends State<ReaderScreen>
                                       _resetFocusTimer();
                                     },
                                     onPointerUp: (event) {
+                                      final wordTap =
+                                          _wordTapPointer == event.pointer;
+                                      _wordTapPointer = null;
                                       if (_ignoreHorizontalDrag ||
                                           _selectionActive ||
                                           _lookupGestureActive) {
                                         return;
                                       }
                                       if (_drag.distance < 8) {
-                                        _toggleChrome();
+                                        if (_contextSelection != null) return;
+                                        if (!wordTap) {
+                                          _toggleChrome();
+                                        } else {
+                                          _singleTapTimer?.cancel();
+                                          _singleTapTimer = Timer(
+                                            kDoubleTapTimeout,
+                                            () {
+                                              if (ModalRoute.of(
+                                                    context,
+                                                  )?.isCurrent ??
+                                                  true) {
+                                                _toggleChrome();
+                                              }
+                                            },
+                                          );
+                                        }
                                         return;
                                       }
                                       var action = readerActionForDrag(_drag);
@@ -1612,6 +1725,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                                             onNotification: (notification) {
                                               if (notification
                                                   is ScrollStartNotification) {
+                                                _singleTapTimer?.cancel();
                                                 _resetFocusTimer();
                                               } else if (notification
                                                   is ScrollEndNotification) {
@@ -1693,6 +1807,14 @@ class _ReaderScreenState extends State<ReaderScreen>
                                                                             selection,
                                                                       );
                                                                     },
+                                                                    onDoubleWord:
+                                                                        _openContextDictionary,
+                                                                    onWordTap: (pointer) {
+                                                                      _wordTapPointer =
+                                                                          pointer;
+                                                                    },
+                                                                    contextSelection:
+                                                                        _contextSelection,
                                                                     onPreview:
                                                                         _previewWord,
                                                                     onPreviewEnd:
@@ -2236,6 +2358,9 @@ class _BiteText extends StatefulWidget {
     required this.onSelectionChanged,
     required this.onLink,
     required this.plainReadingMode,
+    required this.onDoubleWord,
+    required this.onWordTap,
+    this.contextSelection,
     this.onPreview,
     this.onPreviewEnd,
     this.onHoverEnd,
@@ -2251,6 +2376,9 @@ class _BiteText extends StatefulWidget {
   final TextStyle style;
   final TextAlign alignment;
   final ValueChanged<ReaderWordSelection> onWord;
+  final void Function(ReaderWordSelection, Rect) onDoubleWord;
+  final ValueChanged<int> onWordTap;
+  final ReaderWordSelection? contextSelection;
   final void Function(ReaderWordSelection, Rect)? onPreview;
   final VoidCallback? onPreviewEnd;
   final VoidCallback? onHoverEnd;
@@ -2267,6 +2395,13 @@ class _BiteText extends StatefulWidget {
 class _BiteTextState extends State<_BiteText> {
   final _textKey = GlobalKey();
   Timer? _wordTimer;
+  Timer? _doubleTapTimer;
+  PointerDownEvent? _tapDown;
+  PointerDownEvent? _previousTap;
+  static final _wordPattern = RegExp(
+    r"[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*",
+    unicode: true,
+  );
   int? _hoverStart;
   int? _touchPointer;
   Offset? _holdOrigin;
@@ -2328,27 +2463,131 @@ class _BiteTextState extends State<_BiteText> {
   ({ReaderWordSelection selection, Rect bounds})? _wordAt(Offset global) {
     final render = _editable();
     if (render == null) return null;
-    final range = render.getWordBoundary(render.getPositionForPoint(global));
-    final start = range.start + widget.startOffset;
-    final end = range.end + widget.startOffset;
-    if (start < widget.startOffset || end > widget.endOffset || end <= start) {
-      return null;
+    final position = render.getPositionForPoint(global);
+    final local = render.globalToLocal(global);
+    final ranges = {
+      render.getWordBoundary(position),
+      if (position.offset > 0)
+        render.getWordBoundary(TextPosition(offset: position.offset - 1)),
+    };
+    for (final range in ranges) {
+      final start = range.start + widget.startOffset;
+      final end = range.end + widget.startOffset;
+      if (start < widget.startOffset ||
+          end > widget.endOffset ||
+          end <= start) {
+        continue;
+      }
+      final slice = widget.bite.content.substring(start, end);
+      for (final word in _wordPattern.allMatches(slice)) {
+        final boxes = render.getBoxesForSelection(
+          TextSelection(
+            baseOffset: range.start + word.start,
+            extentOffset: range.start + word.end,
+          ),
+        );
+        for (final box in boxes) {
+          final rect = box.toRect();
+          if (!rect.contains(local)) continue;
+          var wordStart = start + word.start;
+          var wordEnd = start + word.end;
+          if ((wordStart == widget.startOffset && wordStart > 0) ||
+              (wordEnd == widget.endOffset &&
+                  wordEnd < widget.bite.content.length)) {
+            final painter = TextPainter(
+              text: TextSpan(text: widget.bite.content),
+              textDirection: render.textDirection,
+            )..layout();
+            final range = painter.getWordBoundary(
+              TextPosition(offset: wordStart),
+            );
+            painter.dispose();
+            for (final original in _wordPattern.allMatches(
+              widget.bite.content.substring(range.start, range.end),
+            )) {
+              final originalStart = range.start + original.start;
+              final originalEnd = range.start + original.end;
+              if (originalStart <= wordStart && originalEnd >= wordEnd) {
+                wordStart = originalStart;
+                wordEnd = originalEnd;
+                break;
+              }
+            }
+          }
+          return (
+            selection: _selectionFor(
+              widget.bite.content.substring(wordStart, wordEnd),
+              wordStart,
+              wordEnd,
+            ),
+            bounds: Rect.fromPoints(
+              render.localToGlobal(rect.topLeft),
+              render.localToGlobal(rect.bottomRight),
+            ),
+          );
+        }
+      }
     }
-    final text = widget.bite.content.substring(start, end);
-    if (!RegExp('[A-Za-z]').hasMatch(text) || normalizeWord(text).isEmpty) {
-      return null;
+    return null;
+  }
+
+  // Observe completed taps alongside SelectableText so it keeps owning selection.
+  void _trackTapDown(PointerDownEvent event) {
+    if (_tapDown != null || event.buttons != kPrimaryButton) {
+      _cancelTap();
+      return;
     }
-    final boxes = render.getBoxesForSelection(
-      TextSelection(baseOffset: range.start, extentOffset: range.end),
-    );
-    if (boxes.isEmpty) return null;
-    final box = boxes.first.toRect();
-    final rect = Rect.fromPoints(
-      render.localToGlobal(box.topLeft),
-      render.localToGlobal(box.bottomRight),
-    );
-    if (!rect.inflate(3).contains(global)) return null;
-    return (selection: _selectionFor(text, start, end), bounds: rect);
+    _tapDown = event;
+  }
+
+  void _cancelTap() {
+    _tapDown = null;
+    _previousTap = null;
+    _doubleTapTimer?.cancel();
+  }
+
+  void _trackTapUp(PointerUpEvent event) {
+    final down = _tapDown;
+    if (down == null || down.pointer != event.pointer) return;
+    _tapDown = null;
+    final previous = _previousTap;
+    _previousTap = null;
+    _doubleTapTimer?.cancel();
+    if ((event.timeStamp - down.timeStamp) >= kLongPressTimeout ||
+        (event.position - down.position).distance >
+            computeHitSlop(down.kind, MediaQuery.gestureSettingsOf(context))) {
+      return;
+    }
+    final hit = _wordAt(event.position);
+    final selection = hit?.selection;
+    if (selection != null &&
+        _RichMetadata.parse(widget.bite.markup).marks.any(
+          (mark) =>
+              mark.kind == 'link' &&
+              mark.href?.isNotEmpty == true &&
+              mark.start < selection.endOffset! &&
+              mark.end > selection.startOffset!,
+        )) {
+      return;
+    }
+    if (selection != null) widget.onWordTap(event.pointer);
+    if (previous == null ||
+        previous.kind != down.kind ||
+        (previous.position - down.position).distance > kDoubleTapTouchSlop) {
+      _previousTap = down;
+      _doubleTapTimer = Timer(kDoubleTapTimeout, () => _previousTap = null);
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final editor = _editor();
+      if (editor != null) _dismissSelection(editor);
+    });
+    if (hit != null &&
+        _wordAt(previous.position)?.selection.startOffset ==
+            hit.selection.startOffset) {
+      widget.onDoubleWord(hit.selection, hit.bounds);
+    }
   }
 
   void _hover(PointerHoverEvent event) {
@@ -2428,7 +2667,12 @@ class _BiteTextState extends State<_BiteText> {
         editor.userUpdateTextEditingValue(
           editor.textEditingValue.copyWith(
             selection: TextSelection(
-              baseOffset: selected.startOffset! - widget.startOffset,
+              baseOffset:
+                  selected.startOffset!.clamp(
+                    widget.startOffset,
+                    widget.endOffset,
+                  ) -
+                  widget.startOffset,
               extentOffset: offset,
             ),
           ),
@@ -2493,6 +2737,7 @@ class _BiteTextState extends State<_BiteText> {
   @override
   void dispose() {
     _wordTimer?.cancel();
+    _doubleTapTimer?.cancel();
     for (final recognizer in _linkRecognizers) {
       recognizer.dispose();
     }
@@ -2630,6 +2875,13 @@ class _BiteTextState extends State<_BiteText> {
     }
   }
 
+  ({int start, int end})? get _contextRange {
+    final lookup = widget.contextSelection;
+    return lookup != null && lookup.biteId == widget.bite.id
+        ? (start: lookup.startOffset!, end: lookup.endOffset!)
+        : null;
+  }
+
   List<TextSpan> _spans() {
     final content = widget.bite.content;
     for (final recognizer in _linkRecognizers) {
@@ -2655,13 +2907,12 @@ class _BiteTextState extends State<_BiteText> {
             .toList()
           ..sort((a, b) => a.range!.start.compareTo(b.range!.start));
     final boundaries = <int>{widget.startOffset, widget.endOffset};
-    final flash = widget.flashRange;
-    if (flash != null &&
-        flash.end > widget.startOffset &&
-        flash.start < widget.endOffset) {
-      boundaries
-        ..add(flash.start.clamp(widget.startOffset, widget.endOffset))
-        ..add(flash.end.clamp(widget.startOffset, widget.endOffset));
+    for (final flash in [widget.flashRange, _contextRange].nonNulls) {
+      if (flash.end > widget.startOffset && flash.start < widget.endOffset) {
+        boundaries
+          ..add(flash.start.clamp(widget.startOffset, widget.endOffset))
+          ..add(flash.end.clamp(widget.startOffset, widget.endOffset));
+      }
     }
     for (final mark in metadata.marks) {
       if (mark.end > widget.startOffset && mark.start < widget.endOffset) {
@@ -2756,8 +3007,10 @@ class _BiteTextState extends State<_BiteText> {
         style = style?.merge(next) ?? next;
       }
     }
-    final flash = widget.flashRange;
-    if (flash != null && flash.start <= start && flash.end >= end) {
+    if ([
+      widget.flashRange,
+      _contextRange,
+    ].nonNulls.any((range) => range.start <= start && range.end >= end)) {
       final next = TextStyle(
         backgroundColor: Theme.of(context).colorScheme.tertiaryContainer,
       );
@@ -2798,11 +3051,37 @@ class _BiteTextState extends State<_BiteText> {
       widget.onHoverEnd?.call();
     },
     child: Listener(
-      onPointerDown: _holdStart,
-      onPointerMove: _holdMove,
-      onPointerUp: (_) => _holdEnd(),
-      onPointerCancel: (_) => _holdEnd(),
+      onPointerDown: (event) {
+        _trackTapDown(event);
+        _holdStart(event);
+      },
+      onPointerMove: (event) {
+        final down = _tapDown;
+        if (down != null &&
+            (event.position - down.position).distance >
+                computeHitSlop(
+                  down.kind,
+                  MediaQuery.gestureSettingsOf(context),
+                )) {
+          _cancelTap();
+        }
+        _holdMove(event);
+      },
+      onPointerUp: (event) {
+        final held = _held || _selectionIntent;
+        _holdEnd();
+        if (held) {
+          _cancelTap();
+        } else {
+          _trackTapUp(event);
+        }
+      },
+      onPointerCancel: (_) {
+        _cancelTap();
+        _holdEnd();
+      },
       onPointerSignal: (_) {
+        _cancelTap();
         _wordTimer?.cancel();
         widget.onPreviewEnd?.call();
       },

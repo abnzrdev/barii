@@ -1,3 +1,8 @@
+import 'dart:async';
+
+import 'package:barii/app/barii_theme.dart';
+import 'package:barii/features/dictionary/domain/dictionary_repository.dart';
+import 'package:barii/features/dictionary/data/sqlite_dictionary_repository.dart';
 import 'package:barii/core/database/app_database.dart';
 import 'package:barii/features/reader/presentation/reader_screen.dart';
 import 'package:barii/features/reader/presentation/reader_appearance.dart';
@@ -114,6 +119,270 @@ void main() {
     await tester.pump(const Duration(milliseconds: 220));
     expect(find.byType(QuickDefinition), findsNothing);
     await mouse.removePointer();
+  });
+
+  for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.mouse]) {
+    testWidgets(
+      'double $kind opens a contextual definition and saves offsets',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ReaderScreen(database: database, book: book),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final word = tester.getCenter(find.byType(SelectableText).first);
+        await tester.tapAt(word, kind: kind);
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.tapAt(word, kind: kind);
+        await tester.pumpAndSettle();
+        expect(
+          find.text('A portable light protected by a transparent case.'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Save word'));
+        await tester.pumpAndSettle();
+        final saved = (await database.vocabularyForBook(book.id)).single;
+        expect(
+          (saved.word, saved.sourceOffset, saved.endOffset),
+          ('lantern', 6, 13),
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('First lantern sentence.'), findsOneWidget);
+        expect(find.text('Save word'), findsNothing);
+      },
+    );
+  }
+
+  for (final width in [320.0, 360.0, 390.0, 430.0]) {
+    for (final dark in [false, true]) {
+      testWidgets('definition fits $width px at 200% text, dark=$dark', (
+        tester,
+      ) async {
+        await tester.binding.setSurfaceSize(Size(width, 750));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final dictionary = _RecordingDictionary();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dark ? BariiTheme.dark() : BariiTheme.light(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                size: Size(width, 750),
+                textScaler: const TextScaler.linear(2),
+                padding: const EdgeInsets.only(top: 24, bottom: 24),
+              ),
+              child: child!,
+            ),
+            home: ReaderScreen(
+              database: database,
+              book: book,
+              dictionaryRepository: dictionary,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _doubleAt(tester, _readingTextBox(tester, 6, 13).center);
+        expect(find.text('Looking up definition…'), findsOneWidget);
+        final longDefinition = List.filled(
+          60,
+          'A long offline definition.',
+        ).join(' ');
+        dictionary.results.single.complete(
+          DictionaryEntry(
+            word: 'lantern',
+            definition: longDefinition,
+            sourceName: 'Test pack',
+            partOfSpeech: 'noun',
+            pronunciation: '/ˈlæn.tən/',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byType(BottomSheet),
+          width < 380 ? findsOneWidget : findsNothing,
+        );
+        expect(find.text(longDefinition), findsOneWidget);
+        final expand = find.text('Expand');
+        await tester.ensureVisible(expand);
+        await tester.pumpAndSettle();
+        expect(expand.hitTestable(), findsOneWidget);
+        await tester.tap(expand);
+        await tester.pumpAndSettle();
+        expect(find.byType(DictionaryPanel), findsOneWidget);
+        expect(dictionary.results, hasLength(1));
+        await tester.tap(find.byTooltip('Close dictionary'));
+        await tester.pumpAndSettle();
+        expect(find.byType(DictionaryPanel), findsNothing);
+      });
+    }
+  }
+
+  testWidgets('dismissed lookups cannot replace a newer rich-text result', (
+    tester,
+  ) async {
+    const text = 'Café   l’été \nCafé   “l’été”.';
+    final first = text.indexOf('l’été');
+    final second = text.lastIndexOf('l’été');
+    await database.replaceContent(
+      'book',
+      sections: const [StoredSection(id: 'section', position: 0)],
+      bites: [
+        StoredBite(
+          id: 'repeats',
+          sectionId: 'section',
+          position: 0,
+          text: text,
+          sourceStart: 0,
+          sourceEnd: text.length,
+          markup:
+              '{"marks":[{"start":${second + 2},"end":${second + 4},"kind":"italic"}],"anchors":{}}',
+        ),
+      ],
+    );
+    final dictionary = _RecordingDictionary();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReaderScreen(
+          database: database,
+          book: book,
+          dictionaryRepository: dictionary,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _doubleAt(tester, _readingTextBox(tester, 4, 7).center);
+    await _doubleAt(tester, _readingTextBox(tester, second - 1, second).center);
+    expect(dictionary.requests, isEmpty);
+
+    await _doubleAt(
+      tester,
+      _readingTextBox(tester, first + 1, first + 2).center,
+    );
+    expect(dictionary.requests, [('l’été', first)]);
+    await tester.tapAt(const Offset(5, 100));
+    await tester.pumpAndSettle();
+    await _doubleAt(
+      tester,
+      _readingTextBox(tester, second + 2, second + 3).center,
+    );
+    expect(dictionary.requests, [('l’été', first), ('l’été', second)]);
+    dictionary.results.first.complete(
+      const DictionaryEntry(
+        word: 'old',
+        definition: 'Old result',
+        sourceName: 'Test pack',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Looking up definition…'), findsOneWidget);
+    expect(find.text('Old result'), findsNothing);
+
+    dictionary.results.last.complete(
+      const DictionaryEntry(
+        word: 'l’été',
+        definition: 'Summer',
+        sourceName: 'Test pack',
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save word'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved'), findsOneWidget);
+    final saved = (await database.vocabularyForBook(book.id)).single;
+    expect((saved.sourceOffset, saved.endOffset), (second, second + 5));
+    expect((await database.highlightsForBite('repeats')), isEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await _doubleAt(
+      tester,
+      _readingTextBox(tester, second + 2, second + 3).center,
+    );
+    dictionary.results.last.complete(
+      const DictionaryEntry(
+        word: 'l’été',
+        definition: 'Summer',
+        sourceName: 'Test pack',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Saved'), findsOneWidget);
+  });
+
+  testWidgets('a drag and a rapid third tap do not start extra lookups', (
+    tester,
+  ) async {
+    final dictionary = _RecordingDictionary();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReaderScreen(
+          database: database,
+          book: book,
+          dictionaryRepository: dictionary,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final at = _readingTextBox(tester, 6, 13).center;
+    await tester.tapAt(at, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 70));
+    final mouse = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await mouse.moveBy(const Offset(8, 0));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(dictionary.requests, isEmpty);
+
+    await tester.tapAt(at);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(at);
+    await tester.tapAt(at);
+    await tester.pumpAndSettle();
+    expect(dictionary.requests, [('lantern', 6)]);
+    dictionary.results.single.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('First lantern sentence.'), findsOneWidget);
+  });
+
+  testWidgets('double lookup separates missing packs, no match and errors', (
+    tester,
+  ) async {
+    final gesture = _RecordingDictionary();
+    Future<void> open(DictionaryRepository repository) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ReaderScreen(
+            key: ObjectKey(repository),
+            database: database,
+            book: book,
+            dictionaryRepository: repository,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _doubleAt(tester, _readingTextBox(tester, 6, 13).center);
+    }
+
+    await open(SqliteDictionaryRepository(database));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('No offline dictionary source is available.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Close definition'));
+    await tester.pumpAndSettle();
+
+    await open(gesture);
+    gesture.results.single.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('No offline definition found.'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close definition'));
+    await tester.pumpAndSettle();
+
+    await _doubleAt(tester, _readingTextBox(tester, 6, 13).center);
+    gesture.results.last.completeError(StateError('Test lookup failed'));
+    await tester.pumpAndSettle();
+    expect(find.text('Could not look up this word.'), findsOneWidget);
   });
 
   testWidgets('saved vocabulary reopens its exact location', (tester) async {
@@ -596,11 +865,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final source = tester.widget<SelectableText>(find.byType(SelectableText));
-    final link = source.textSpan!.children!.whereType<TextSpan>().singleWhere(
-      (span) => span.recognizer != null,
-    );
-    (link.recognizer! as TapGestureRecognizer).onTap!();
+    await tester.tapAt(_readingTextBox(tester, 0, 4).center);
     await tester.pumpAndSettle();
     expect(find.text('Target text.'), findsOneWidget);
 
@@ -733,7 +998,7 @@ void main() {
     );
 
     await tester.tap(find.byType(PageView));
-    await tester.pump();
+    await tester.pump(kDoubleTapTimeout);
     expect(
       tester
           .widget<AnimatedOpacity>(
@@ -797,16 +1062,21 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      MediaQuery(
-        data: const MediaQueryData(disableAnimations: true),
-        child: MaterialApp(
-          home: ReaderScreen(database: database, book: book),
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(size: const Size(360, 750), disableAnimations: true),
+          child: child!,
         ),
+        home: ReaderScreen(database: database, book: book),
       ),
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('Search book'));
+    await tester.tap(find.byTooltip('More reader actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Search book'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(SearchBar), 'quiet');
     await tester.pumpAndSettle();
@@ -874,7 +1144,7 @@ void main() {
     expect(find.textContaining('%'), findsNothing);
 
     await tester.tap(find.byType(PageView));
-    await tester.pump();
+    await tester.pump(kDoubleTapTimeout);
     expect(find.byType(LinearProgressIndicator), findsNothing);
   });
 
@@ -1283,11 +1553,12 @@ void main() {
       now: DateTime.utc(2026),
     );
     await tester.pumpWidget(
-      MediaQuery(
-        data: const MediaQueryData(disableAnimations: true),
-        child: MaterialApp(
-          home: ReaderScreen(database: database, book: book),
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
         ),
+        home: ReaderScreen(database: database, book: book),
       ),
     );
     await tester.pumpAndSettle();
@@ -1305,4 +1576,42 @@ void main() {
     expect(find.byTooltip('Remove bookmark'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+}
+
+Future<void> _doubleAt(WidgetTester tester, Offset position) async {
+  await tester.tapAt(position);
+  await tester.pump(const Duration(milliseconds: 80));
+  await tester.tapAt(position);
+  await tester.pumpAndSettle();
+}
+
+Rect _readingTextBox(WidgetTester tester, int start, int end) {
+  final editable = tester
+      .state<EditableTextState>(find.byType(EditableText).first)
+      .renderEditable;
+  final rect = editable
+      .getBoxesForSelection(TextSelection(baseOffset: start, extentOffset: end))
+      .first
+      .toRect();
+  return editable.localToGlobal(rect.topLeft) & rect.size;
+}
+
+class _RecordingDictionary implements DictionaryRepository {
+  final requests = <(String, int?)>[];
+  final results = <Completer<DictionaryEntry?>>[];
+
+  @override
+  Future<DictionaryEntry?> lookupEntry(
+    String word, {
+    String context = '',
+    int? contextOffset,
+  }) {
+    requests.add((word, contextOffset));
+    final result = Completer<DictionaryEntry?>();
+    results.add(result);
+    return result.future;
+  }
+
+  @override
+  Future<List<String>> suggest(String word, {int limit = 8}) async => [];
 }

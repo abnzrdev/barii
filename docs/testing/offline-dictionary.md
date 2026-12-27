@@ -101,3 +101,28 @@ Final download SHA-256:
   `46fc2098b43012d15ffd093fd745b837714bf74cd8e32da411169bc68a8a0066`
 - `barii-0.2.0-beta.1-android.apk`:
   `5467428ac2835b33918815c463398b5049734907d52d5118ddea0ce6a5e16d5f`
+
+
+## Contextual double-tap lookup
+
+In Barii View, double-tap a rendered word on touch or double-click it with a
+mouse. This works for TXT and the reflowed EPUB view. The reader uses Flutter's
+word boundaries and rendered selection boxes, then maps the hit back into the
+original bite for contextual lookup and a precise vocabulary location. A
+single word tap still changes reader focus after the double-tap interval.
+
+The definition opens next to the word when there is room and in a safe-area
+sheet on narrow screens. Save word uses the same vocabulary record as the
+full dictionary. Expand opens the existing full dictionary. The word emphasis
+ends with the contextual card.
+
+Original EPUB retains its existing definition gestures. Its WebView resolves
+words within individual DOM text nodes and reports CSS coordinates. Double-tap
+requires platform proof for words split by markup and for zoom, links,
+chapter navigation, and restoration before it can be enabled there.
+
+`test/features/reader/reader_screen_test.dart` covers the Flutter interaction at
+320, 360, 390, and 430 logical pixels and at 200% text scale in both themes.
+Run `integration_test/context_definition_test.dart` on a supported desktop or
+Android device to exercise the bundled SQLite pack, save a word with offsets,
+expand the result, then reopen the saved state in the narrow dark sheet.
