@@ -42,7 +42,8 @@ class _DictionaryPanelState extends State<DictionaryPanel> {
   var _busy = false;
   var _failed = false;
   var _searching = false;
-  var _saved = false;
+  List<VocabularyEntry> _vocabulary = const [];
+  var _saving = false;
   var _request = 0;
 
   @override
@@ -50,6 +51,12 @@ class _DictionaryPanelState extends State<DictionaryPanel> {
     super.initState();
     _entry = widget.initialEntry;
     if (_entry == null) _lookup();
+    _refreshVocabulary();
+  }
+
+  Future<void> _refreshVocabulary() async {
+    final vocabulary = await widget.database.vocabularyForBook(widget.book.id);
+    if (mounted) setState(() => _vocabulary = vocabulary);
   }
 
   Future<void> _lookup() async {
@@ -57,7 +64,6 @@ class _DictionaryPanelState extends State<DictionaryPanel> {
     setState(() {
       _busy = true;
       _failed = false;
-      _saved = false;
     });
     try {
       final useContext = _controller.text == widget.word;
@@ -88,21 +94,32 @@ class _DictionaryPanelState extends State<DictionaryPanel> {
 
   Future<void> _save(DictionarySense? sense) async {
     final entry = _entry;
-    if (entry == null) return;
+    if (entry == null || _saving) return;
     final fromReading = _controller.text == widget.word;
     final selection = fromReading ? widget.selection : null;
-    await saveLookupVocabulary(
-      database: widget.database,
-      book: widget.book,
-      bite: widget.bite,
-      entry: entry,
-      word: _controller.text,
-      fromReading: fromReading,
-      selection: selection,
-      sense: sense,
-    );
-    await widget.onSaved?.call();
-    if (mounted) setState(() => _saved = true);
+    setState(() => _saving = true);
+    try {
+      await saveLookupVocabulary(
+        database: widget.database,
+        book: widget.book,
+        bite: widget.bite,
+        entry: entry,
+        word: _controller.text,
+        fromReading: fromReading,
+        selection: selection,
+        sense: sense,
+      );
+      await _refreshVocabulary();
+      await widget.onSaved?.call();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save this word.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override
@@ -117,6 +134,7 @@ class _DictionaryPanelState extends State<DictionaryPanel> {
     final scheme = Theme.of(context).colorScheme;
     final entry = _entry;
     final senses = entry == null ? <DictionarySense>[] : entry.senses;
+    final saved = entry != null && savedLookup(_vocabulary, entry) != null;
     return Material(
       color: scheme.surface,
       child: SafeArea(
@@ -205,13 +223,13 @@ class _DictionaryPanelState extends State<DictionaryPanel> {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     child: FilledButton.icon(
-                      onPressed: _saved ? null : () => _save(null),
+                      onPressed: saved || _saving ? null : () => _save(null),
                       icon: Icon(
-                        _saved
+                        saved
                             ? Icons.bookmark_added
                             : Icons.bookmark_add_outlined,
                       ),
-                      label: Text(_saved ? 'Saved to vocabulary' : 'Save word'),
+                      label: Text(saved ? 'Saved to vocabulary' : 'Save word'),
                     ),
                   ),
                 if (i > 0)
@@ -259,20 +277,34 @@ class _DictionaryPanelState extends State<DictionaryPanel> {
                   Align(
                     alignment: AlignmentDirectional.centerStart,
                     child: TextButton.icon(
-                      onPressed: () => _save(senses[i]),
+                      onPressed:
+                          _saving ||
+                              savedLookup(
+                                    _vocabulary,
+                                    entry,
+                                    sense: senses[i],
+                                  ) !=
+                                  null
+                          ? null
+                          : () => _save(senses[i]),
                       icon: const Icon(Icons.bookmark_add_outlined, size: 18),
-                      label: const Text('Save this meaning'),
+                      label: Text(
+                        savedLookup(_vocabulary, entry, sense: senses[i]) !=
+                                null
+                            ? 'Meaning saved'
+                            : 'Save this meaning',
+                      ),
                     ),
                   ),
               ],
               const SizedBox(height: 20),
               if (senses.length <= 1)
                 FilledButton.icon(
-                  onPressed: _saved ? null : () => _save(null),
+                  onPressed: saved || _saving ? null : () => _save(null),
                   icon: Icon(
-                    _saved ? Icons.bookmark_added : Icons.bookmark_add_outlined,
+                    saved ? Icons.bookmark_added : Icons.bookmark_add_outlined,
                   ),
-                  label: Text(_saved ? 'Saved to vocabulary' : 'Save word'),
+                  label: Text(saved ? 'Saved to vocabulary' : 'Save word'),
                 ),
               const SizedBox(height: 12),
               ExpansionTile(

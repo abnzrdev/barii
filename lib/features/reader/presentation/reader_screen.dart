@@ -2696,6 +2696,7 @@ class _BiteTextState extends State<_BiteText> {
       if (clear && editor != null) _dismissSelection(editor);
       if (_selectionIntent && editor != null) editor.showToolbar();
       widget.onLookupGesture?.call(false);
+      _heldSelection = null;
       _selectionIntent = false;
     });
   }
@@ -2738,6 +2739,7 @@ class _BiteTextState extends State<_BiteText> {
   void dispose() {
     _wordTimer?.cancel();
     _doubleTapTimer?.cancel();
+    if (_heldSelection != null) widget.onLookupGesture?.call(false);
     for (final recognizer in _linkRecognizers) {
       recognizer.dispose();
     }

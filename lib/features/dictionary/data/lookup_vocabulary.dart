@@ -1,14 +1,38 @@
+import 'dart:convert';
+
 import '../../../core/database/app_database.dart';
 import '../domain/dictionary_repository.dart';
 import '../domain/reader_word_selection.dart';
 import '../domain/word_normalizer.dart';
 
-String lookupVocabularyId(
-  Book book,
+VocabularyEntry? savedLookup(
+  Iterable<VocabularyEntry> vocabulary,
   DictionaryEntry entry, {
   DictionarySense? sense,
-}) =>
-    '${book.id}:${sense?.id ?? entry.senses.firstOrNull?.id ?? normalizeWord(entry.word)}';
+}) {
+  final chosen = sense ?? entry.senses.firstOrNull;
+  final normalized = normalizeWord(entry.word);
+  final matchingWords = vocabulary.where(
+    (row) => row.normalizedWord == normalized,
+  );
+  return matchingWords
+          .where(
+            (row) =>
+                row.dictionarySourceId == entry.sourceId &&
+                row.dictionarySenseId == chosen?.id,
+          )
+          .firstOrNull ??
+      (chosen == entry.senses.firstOrNull
+          ? matchingWords
+                .where(
+                  (row) =>
+                      row.dictionarySenseId == null &&
+                      (row.dictionarySourceId == null ||
+                          row.dictionarySourceId == entry.sourceId),
+                )
+                .firstOrNull
+          : null);
+}
 
 Future<void> saveLookupVocabulary({
   required AppDatabase database,
@@ -19,13 +43,30 @@ Future<void> saveLookupVocabulary({
   required bool fromReading,
   ReaderWordSelection? selection,
   DictionarySense? sense,
-}) async {
+}) => database.transaction(() async {
   final chosen = sense ?? entry.senses.firstOrNull;
   final selected = selection?.word ?? word;
+  final normalized = normalizeWord(entry.word);
+  final existing = savedLookup(
+    await database.vocabularyForBook(book.id),
+    entry,
+    sense: chosen,
+  );
+  final hasOccurrence =
+      existing?.biteId != null ||
+      existing?.sourceOffset != null ||
+      existing?.canonicalLocator != null;
+  if (hasOccurrence &&
+      selection?.startOffset == null &&
+      selection?.canonicalLocator == null) {
+    return;
+  }
   await database.saveVocabulary(
-    id: lookupVocabularyId(book, entry, sense: chosen),
+    id:
+        existing?.id ??
+        jsonEncode([book.id, entry.sourceId, chosen?.id, normalized]),
     word: selected,
-    normalizedWord: normalizeWord(entry.word),
+    normalizedWord: normalized,
     definition: chosen?.definition ?? entry.definition,
     sourceSentence:
         selection?.context ??
@@ -44,4 +85,4 @@ Future<void> saveLookupVocabulary({
     selectedText: selected,
     now: DateTime.now().toUtc(),
   );
-}
+});

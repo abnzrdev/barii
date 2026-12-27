@@ -6,7 +6,6 @@ import '../data/lookup_vocabulary.dart';
 import '../data/sqlite_dictionary_repository.dart';
 import '../domain/dictionary_repository.dart';
 import '../domain/reader_word_selection.dart';
-import '../domain/word_normalizer.dart';
 
 class QuickDefinition extends StatelessWidget {
   const QuickDefinition({
@@ -296,16 +295,10 @@ class _ContextDefinitionState extends State<_ContextDefinition> {
       return (entry: null, available: available, saved: false);
     }
     final entries = await widget.database.vocabularyForBook(widget.book.id);
-    final id = lookupVocabularyId(widget.book, entry);
     return (
       entry: entry,
       available: true,
-      saved: entries.any(
-        (row) =>
-            row.id == id ||
-            (row.dictionarySenseId == null &&
-                row.normalizedWord == normalizeWord(entry.word)),
-      ),
+      saved: savedLookup(entries, entry) != null,
     );
   }
 

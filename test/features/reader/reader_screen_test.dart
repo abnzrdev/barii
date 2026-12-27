@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:barii/app/barii_theme.dart';
 import 'package:barii/features/dictionary/domain/dictionary_repository.dart';
+import 'package:barii/features/dictionary/data/lookup_vocabulary.dart';
 import 'package:barii/features/dictionary/data/sqlite_dictionary_repository.dart';
 import 'package:barii/core/database/app_database.dart';
 import 'package:barii/features/reader/presentation/reader_screen.dart';
@@ -383,6 +384,138 @@ void main() {
     gesture.results.last.completeError(StateError('Test lookup failed'));
     await tester.pumpAndSettle();
     expect(find.text('Could not look up this word.'), findsOneWidget);
+  });
+
+  test(
+    'lookup saves isolate pack-local sense IDs and retain the reading occurrence',
+    () async {
+      final bite = (await database.bitesForBook(book.id)).first;
+      const lantern = DictionaryEntry(
+        word: 'lantern',
+        definition: 'A portable light.',
+        sourceName: 'First pack',
+        sourceId: 'first-pack',
+        senses: [
+          DictionarySense(
+            id: 'local-id',
+            definition: 'A portable light.',
+            sourceName: 'First pack',
+          ),
+        ],
+      );
+      const quiet = DictionaryEntry(
+        word: 'quiet',
+        definition: 'Little noise.',
+        sourceName: 'Second pack',
+        sourceId: 'second-pack',
+        senses: [
+          DictionarySense(
+            id: 'local-id',
+            definition: 'Little noise.',
+            sourceName: 'Second pack',
+          ),
+        ],
+      );
+      for (final entry in [lantern, quiet]) {
+        await database.saveDictionarySource(
+          id: entry.sourceId!,
+          name: entry.sourceName,
+          language: 'en',
+          format: 'test',
+          sizeBytes: 0,
+          filePath: 'unused',
+          contentHash: entry.sourceId!,
+          source: '',
+          licenseName: '',
+          attribution: '',
+          installedAt: DateTime.utc(2026),
+        );
+      }
+      await database.saveVocabulary(
+        id: 'book:local-id',
+        word: 'lantern',
+        normalizedWord: 'lantern',
+        definition: lantern.definition,
+        sourceSentence: bite.content,
+        bookId: book.id,
+        biteId: bite.id,
+        dictionarySourceId: lantern.sourceId,
+        dictionarySenseId: 'local-id',
+        sourceOffset: 6,
+        endOffset: 13,
+        canonicalLocator: '{"quote":"lantern"}',
+        now: DateTime.utc(2026),
+      );
+      final previous = await database.vocabularyForBook(book.id);
+      expect(savedLookup(previous, lantern)?.id, 'book:local-id');
+      expect(savedLookup(previous, quiet), isNull);
+      for (final entry in [lantern, quiet]) {
+        await saveLookupVocabulary(
+          database: database,
+          book: book,
+          bite: bite,
+          entry: entry,
+          word: entry.word,
+          fromReading: false,
+        );
+      }
+      final vocabulary = await database.vocabularyForBook(book.id);
+      expect(vocabulary, hasLength(2));
+      expect(savedLookup(vocabulary, lantern), previous.single);
+      expect(savedLookup(vocabulary, quiet)?.biteId, isNull);
+      expect(savedLookup(vocabulary, quiet)?.sourceOffset, isNull);
+    },
+  );
+
+  testWidgets('saving a secondary meaning leaves the primary save available', (
+    tester,
+  ) async {
+    final bite = (await database.bitesForBook(book.id)).first;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DictionaryPanel(
+            database: database,
+            book: book,
+            bite: bite,
+            word: 'lantern',
+            onClose: () {},
+            initialEntry: const DictionaryEntry(
+              word: 'lantern',
+              definition: 'A portable light.',
+              sourceName: 'Test pack',
+              senses: [
+                DictionarySense(
+                  id: 'light',
+                  definition: 'A portable light.',
+                  sourceName: 'Test pack',
+                ),
+                DictionarySense(
+                  id: 'opening',
+                  definition: 'An opening that admits light.',
+                  sourceName: 'Test pack',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save this meaning'));
+    await tester.tap(find.text('Save this meaning'));
+    await tester.pumpAndSettle();
+    expect(find.text('Meaning saved'), findsOneWidget);
+    await tester.ensureVisible(find.text('Save word'));
+    await tester.tap(find.text('Save word'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved to vocabulary'), findsOneWidget);
+    expect(
+      (await database.vocabularyForBook(
+        book.id,
+      )).map((row) => row.dictionarySenseId),
+      unorderedEquals(['light', 'opening']),
+    );
   });
 
   testWidgets('saved vocabulary reopens its exact location', (tester) async {
