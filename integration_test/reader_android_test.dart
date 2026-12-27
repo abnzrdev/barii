@@ -273,11 +273,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
-      expect(find.byTooltip('Contents'), findsOneWidget);
-      expect(find.byTooltip('Search book'), findsOneWidget);
+      Future<void> chooseReaderAction(String label) async {
+        await tester.tap(find.byTooltip('More reader actions'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
 
-      await tester.tap(find.byTooltip('Contents'));
-      await tester.pumpAndSettle();
+      await chooseReaderAction('Contents');
       expect(find.text('Contents'), findsOneWidget);
       expect(find.text('Search'), findsOneWidget);
       expect(find.text('Bookmarks'), findsOneWidget);
@@ -285,12 +288,10 @@ void main() {
       await tester.tap(find.byTooltip('Close reader panel'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('Add bookmark'));
-      await tester.pumpAndSettle();
+      await chooseReaderAction('Add bookmark');
       expect(await database.bookmarksForBook(book.id), hasLength(1));
 
-      await tester.tap(find.byTooltip('Search book'));
-      await tester.pumpAndSettle();
+      await chooseReaderAction('Search book');
       await _enterText(tester, find.byType(SearchBar), 'searchable');
       await _pumpUntil(
         tester,
@@ -317,7 +318,7 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(find.byType(PageView));
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(LinearProgressIndicator), findsNothing);
     });
   }
