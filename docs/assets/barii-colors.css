@@ -1,0 +1,51 @@
+/* Barii design colors — canonical palette v1.
+ * Inspiration: https://colors.robi.work/#p960
+ * Source palette: #2B2823 #8FA691 #D4CEAA #F9FADC #CC3917.
+ * Adapted to the existing Barii paper/olive theme for long-form reading.
+ * App designers: map these semantic roles into BariiTheme, rather than
+ * introducing independent hex values. This milestone does not change Dart.
+ * Keep primary/secondary text and actions at WCAG AA (4.5:1) or better.
+ * Sage is a supporting fill, never white-on-sage text.
+ */
+:root {
+  color-scheme: light;
+  --paper: #f4f1ea;
+  --surface: #ffffff;
+  --muted-surface: #e9e4d9;
+  --ink: #2d3321;
+  --secondary-ink: #586148;
+  --sage: #8fa691;
+  --action: #48634d;
+  --on-action: #f4f1ea;
+  --on-sage: #2d3321;
+  --highlight: #f9e8b3;
+  --danger: #a63a2e;
+  --border: #c6c3b5;
+  --focus: #48634d;
+  --night-paper: #1c2116;
+  --night-surface: #242b1d;
+  --night-muted: #2d3624;
+  --night-ink: #eceadf;
+  --night-secondary-ink: #b4bfab;
+  --night-sage: #8fa691;
+  --night-primary: #d8e3cc;
+  --night-highlight: #6c6330;
+  --night-danger: #f1a596;
+  --night-border: #66735f;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: var(--night-paper);
+  --surface: var(--night-surface);
+  --muted-surface: var(--night-muted);
+  --ink: var(--night-ink);
+  --secondary-ink: var(--night-secondary-ink);
+  --sage: var(--night-sage);
+  --action: var(--night-primary);
+  --on-action: var(--night-paper);
+  --on-sage: var(--night-paper);
+  --highlight: var(--night-highlight);
+  --danger: var(--night-danger);
+  --border: var(--night-border);
+  --focus: var(--night-primary);
+}
